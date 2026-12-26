@@ -33,13 +33,13 @@ public class EarthquakeNotificationProvider : NotificationProviderBase<Earthquak
     private static readonly TimeSpan ActiveEventWindow = TimeSpan.FromMinutes(10);
     private static readonly Uri MiuiUri = new("https://srv.sec.miui.com/earthquake/warning/records");
     /// <summary>
-    /// 必须显式开启 gzip 解压：默认的 <see cref="SocketsHttpHandler"/> 不会发送 Accept-Encoding，
+    /// 必须显式开启压缩解压：默认的 <see cref="SocketsHttpHandler"/> 不会发送 Accept-Encoding，
     /// 服务器会直接返回明文 JSON。该接口每次返回的是全部历史记录（实测约 340 KB），
     /// 不压缩的话按 1 秒轮询就是每天近 30 GB 的流量；开启压缩后单次约 60 KB。
     /// </summary>
-    private static readonly HttpClient HttpClient = new(new HttpClientHandler
+    private static readonly HttpClient HttpClient = new(new SocketsHttpHandler
     {
-        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Brotli,
     })
     {
         Timeout = TimeSpan.FromSeconds(10),
@@ -579,10 +579,20 @@ public class EarthquakeNotificationProvider : NotificationProviderBase<Earthquak
 
                 // 取最近发生的地震（按发震时间排序），而不是最近更新的那条：
                 // 老地震的余震更新不会因此抢占新地震的显示。
+                // 每个事件先取最新一报（updateAt/update/id 降序），避免同一事件多条记录
+                // 发震时间或更新时间有差异/并列时选中旧的一报。
                 // 同时跳过发震时间无效（为 0）的记录，避免显示 1970 年的时间。
                 var record = result.Data?
                     .Where(item => item.EventId != 0 && item.StartAt > 0)
+                    .GroupBy(item => item.EventId)
+                    .Select(group => group
+                        .OrderByDescending(item => item.UpdateAt)
+                        .ThenByDescending(item => item.Update)
+                        .ThenByDescending(item => item.Id)
+                        .First())
                     .OrderByDescending(item => item.StartAt)
+                    .ThenByDescending(item => item.UpdateAt)
+                    .ThenByDescending(item => item.Id)
                     .FirstOrDefault();
                 var earthquakeInfo = Settings.EarthquakeInfo;
                 if (record is not null)
